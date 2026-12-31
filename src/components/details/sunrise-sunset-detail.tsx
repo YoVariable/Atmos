@@ -13,6 +13,7 @@ import { formatTime } from '@/lib/units';
 import { getMonthlySunlight, getSunProgress } from '@/lib/solar';
 import { parseLocalDateString } from '@/lib/date-utils';
 import { useSettings } from '@/lib/use-settings';
+import { nextSolarEvent } from '@/lib/weather-api';
 
 const MONTH_LABELS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 
@@ -30,42 +31,6 @@ function formatShortDate(dateStr: string, fmt: 'mdy' | 'dmy'): string {
   const month = date.toLocaleDateString('en-US', { month: 'short' });
   const day = date.getDate();
   return fmt === 'mdy' ? `${month} ${day}` : `${day} ${month}`;
-}
-
-/** True if an Open-Meteo sunrise/sunset string is the midnight sentinel (00:00 local). */
-function isMidnightSentinel(isoStr: string): boolean {
-  const d = new Date(isoStr);
-  return d.getHours() === 0 && d.getMinutes() === 0;
-}
-
-/** Find the day index offset of the first real (non-sentinel) solar event. */
-function findFirstRealEventIndex(eventArray: string[]): number {
-  for (let i = 0; i < eventArray.length; i++) {
-    if (!isMidnightSentinel(eventArray[i])) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-/** Find the first non-sentinel sunrise in the forecast array. */
-function findNextRealSunrise(daily: DailyForecast): { date: Date; dateStr: string } | null {
-  for (let i = 0; i < daily.sunrise.length; i++) {
-    if (!isMidnightSentinel(daily.sunrise[i])) {
-      return { date: new Date(daily.sunrise[i]), dateStr: daily.time[i] };
-    }
-  }
-  return null;
-}
-
-/** Find the first non-sentinel sunset in the forecast array. */
-function findNextRealSunset(daily: DailyForecast): { date: Date; dateStr: string } | null {
-  for (let i = 0; i < daily.sunset.length; i++) {
-    if (!isMidnightSentinel(daily.sunset[i])) {
-      return { date: new Date(daily.sunset[i]), dateStr: daily.time[i] };
-    }
-  }
-  return null;
 }
 
 function SunArc({ progress, isDaytime }: { progress: number; isDaytime: boolean }) {
@@ -173,47 +138,53 @@ export function SunriseSunsetDetailContent({
   let sunriseLabel = formatTime(sunrise, settings.timeFormat);
   let sunsetLabel = formatTime(sunset, settings.timeFormat);
 
-  if (isPolarNight) {
-    const sunriseIdx = findFirstRealEventIndex(daily.sunrise);
-    sunriseLabel = (sunriseIdx > 0 && sunriseIdx <= 7)
-      ? `${sunriseIdx} ${sunriseIdx === 1 ? 'day' : 'days'}`
-      : '>7 days';
-
-    const sunsetIdx = findFirstRealEventIndex(daily.sunset);
-    sunsetLabel = (sunsetIdx > 0 && sunsetIdx <= 7)
-      ? `${sunsetIdx} ${sunsetIdx === 1 ? 'day' : 'days'}`
-      : '>7 days';
-  } else if (isMidnightSun) {
-    const sunsetIdx = findFirstRealEventIndex(daily.sunset);
-    sunsetLabel = (sunsetIdx > 0 && sunsetIdx <= 7)
-      ? `${sunsetIdx} ${sunsetIdx === 1 ? 'day' : 'days'}`
-      : '>7 days';
-
-    const sunriseIdx = findFirstRealEventIndex(daily.sunrise);
-    sunriseLabel = (sunriseIdx > 0 && sunriseIdx <= 7)
-      ? `${sunriseIdx} ${sunriseIdx === 1 ? 'day' : 'days'}`
-      : '>7 days';
-  }
-
-  // Countdown / special message
   let countdownLabel = '';
-  if (isMidnightSun) {
-    const next = findNextRealSunset(daily);
-    countdownLabel = next
-      ? `Sunset on ${formatShortDate(next.dateStr, settings.longDateFormat)}`
-      : 'No sunset today.';
-  } else if (isPolarNight) {
-    const next = findNextRealSunrise(daily);
-    countdownLabel = next
-      ? `Sunrise on ${formatShortDate(next.dateStr, settings.longDateFormat)}`
-      : 'No sunrise today.';
+
+  if (isSpecialSun) {
+    const rise = nextSolarEvent(
+      daily,
+      daily.sunrise,
+      localNowStr
+    );
+
+    const set = nextSolarEvent(
+      daily,
+      daily.sunset,
+      localNowStr
+    );
+
+    sunriseLabel = rise.label;
+    sunsetLabel = set.label;
+
+    const date = isPolarNight ? rise.date : set.date;
+    const event = isPolarNight ? 'Sunrise' : 'Sunset';
+
+    countdownLabel = date
+      ? `${event} on ${formatShortDate(
+          date,
+          settings.longDateFormat
+        )}`
+      : `No ${event.toLowerCase()} today.`;
+
   } else if (isDaytime) {
-    countdownLabel = `Sets in ${formatDuration(sunset.getTime() - now.getTime())}`;
+    countdownLabel =
+      `Sets in ${formatDuration(
+        sunset.getTime() - now.getTime()
+      )}`;
+
   } else if (now < sunrise) {
-    countdownLabel = `Rises in ${formatDuration(sunrise.getTime() - now.getTime())}`;
+    countdownLabel =
+      `Rises in ${formatDuration(
+        sunrise.getTime() - now.getTime()
+      )}`;
+
   } else if (daily.sunrise[1]) {
     const nextSunrise = new Date(daily.sunrise[1]);
-    countdownLabel = `Rises in ${formatDuration(nextSunrise.getTime() - now.getTime())}`;
+
+    countdownLabel =
+      `Rises in ${formatDuration(
+        nextSunrise.getTime() - now.getTime()
+      )}`;
   }
 
   const year = now.getFullYear();
@@ -263,7 +234,10 @@ export function SunriseSunsetDetailContent({
         </div>
         <div className="glass-panel p-4 h-48">
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+            <AreaChart
+                data={chartData}
+                margin={{ top: 10, right: 16, left: 16, bottom: 0 }}
+              >
               <defs>
                 <linearGradient id="daylightFill" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity={0.35} />
@@ -285,8 +259,16 @@ export function SunriseSunsetDetailContent({
               <Area type="monotone" dataKey="hours" stroke="hsl(var(--primary))"
                 strokeWidth={2} fill="url(#daylightFill)" />
               {currentPoint && (
-                <ReferenceDot x={currentPoint.month} y={currentPoint.hours}
-                  r={5} fill="hsl(var(--primary))" stroke="white" strokeWidth={2} />
+                <ReferenceDot
+                  x={currentPoint.month}
+                  y={currentPoint.hours}
+                  r={5}
+                  fill="hsl(var(--primary))"
+                  stroke="white"
+                  strokeWidth={2}
+                  ifOverflow="visible"
+                  isFront
+                />
               )}
             </AreaChart>
           </ResponsiveContainer>

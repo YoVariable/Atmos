@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useWeather, useAirQuality } from '@/lib/use-weather';
-import { describeWeatherCode, TRACE_PRECIPITATION_THRESHOLD } from '@/lib/weather-api';
+import { describeWeatherCode, TRACE_PRECIPITATION_THRESHOLD, nextSolarEvent } from '@/lib/weather-api';
 import { getWeatherIcon, getWeatherColor } from '@/lib/weather-icons';
 import { getAqiBand, getAqiPosition } from '@/lib/aqi';
 import { generateNotices, generateAqiNotice, type WeatherNotice } from '@/lib/alerts';
@@ -300,17 +300,19 @@ export function WeatherDisplay({ location, isActive, isCurrent }: WeatherDisplay
   // Determine card primary preview order using real-time daylight logic
   const showSunsetPrimary = isMidnightSun || (!isPolarNight && isLiveDay === 1);
 
-  const getEventLabel = (eventArray: string[], fallbackDate: Date) => {
-    if (!isSpecialSun) return formatTime(fallbackDate, settings.timeFormat);
+  const getEventLabel = (
+    eventArray: string[],
+    fallbackDate: Date
+  ) => {
+    if (!isSpecialSun) {
+      return formatTime(fallbackDate, settings.timeFormat);
+    }
 
-    const idx = eventArray.findIndex((timeStr) => {
-      const d = new Date(timeStr);
-      return d.getHours() !== 0 || d.getMinutes() !== 0;
-    });
-
-    return idx > 0 && idx <= 7
-      ? `${idx} ${idx === 1 ? 'day' : 'days'}`
-      : '>7 days';
+    return nextSolarEvent(
+      daily,
+      eventArray,
+      localNowStr
+    ).label;
   };
 
   const primaryLabel = getEventLabel(
@@ -617,6 +619,7 @@ export function WeatherDisplay({ location, isActive, isCurrent }: WeatherDisplay
                 <DailyDetailContent
                   daily={daily}
                   hourly={hourly}
+                  localNow={localNowStr}
                   initialDayIndex={i}
                   current={current}
                   dominantCode={dayCode}

@@ -21,23 +21,28 @@ import { getDominantDaytimeCode, isPrecipitationCode } from '@/lib/weather-helpe
 const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 
 type DayPoint = {
-  hourLabel: string;
   hour: number;
   actual: number;
   feels: number;
-  precip: number;
-  precipAmount: number;
+};
+
+type PrecipitationHour = {
+  hour: number;
+  precip: number | null;
+  precipAmount: number | null;
 };
 
 export function DailyDetailContent({
   daily,
   hourly,
+  localNow,
   initialDayIndex,
   current,
   dominantCode,
 }: {
   daily: DailyForecast;
   hourly: HourlyForecast;
+  localNow: string;
   initialDayIndex: number;
   current: any;
   dominantCode?: number;
@@ -45,6 +50,7 @@ export function DailyDetailContent({
   const [selectedDay, setSelectedDay] = useState(initialDayIndex);
   const [mode, setMode] = useState<'actual' | 'feels'>('actual');
   const { settings } = useSettings();
+  const [chartWidth, setChartWidth] = useState(0);
 
   const selectedDate = parseLocalDateString(daily.time[selectedDay]);
   const dateHeading = formatLongDate(selectedDate, settings.longDateFormat);
@@ -56,20 +62,13 @@ export function DailyDetailContent({
       if (!t.startsWith(dateStr)) return;
       const hour = Number(t.slice(11, 13));
       pts.push({
-        hourLabel: (() => {
-          const d = new Date(selectedDate);
-          d.setHours(hour, 0, 0, 0);
-          return formatTime(d, settings.timeFormat);
-        })(),
         hour,
         actual: formatFelsiusValue(hourly.temperature_2m[i]),
         feels: formatFelsiusValue(hourly.apparent_temperature[i]),
-        precip: hourly.precipitation_probability[i],
-        precipAmount: hourly.precipitation[i],
       });
     });
     return pts.sort((a, b) => a.hour - b.hour);
-  }, [daily.time, hourly, selectedDay, selectedDate, settings.timeFormat]);
+  }, [daily.time, hourly, selectedDay]);
 
   const activeKey = mode === 'actual' ? 'actual' : 'feels';
   const highPoint = dayHours.length
@@ -79,7 +78,79 @@ export function DailyDetailContent({
     ? dayHours.reduce((b, p) => (p[activeKey] < b[activeKey] ? p : b))
     : null;
 
-  const dailyTotal = dayHours.reduce((sum, point) => sum + point.precipAmount, 0);
+  const precipitation = useMemo(() => {
+  const date = daily.time[selectedDay];
+  const isToday = date === localNow.slice(0, 10);
+  const currentHour = Number(localNow.slice(11, 13));
+  const minute = Number(localNow.slice(14, 16));
+
+  const amount = (n: number | null | undefined) =>
+    n != null && Number.isFinite(n) && n >= 0 ? n : null;
+
+  // Full local calendar day's precipitation.
+  const dailyTotal = amount(
+    daily.precipitation_sum?.[selectedDay]
+  );
+
+  const hours: PrecipitationHour[] = [];
+
+  let remaining: number | null = isToday ? 0 : null;
+  let prorated = false;
+
+  // Keep device time zone differences out of calendar arithmetic.
+  const midnight = Date.parse(`${date}T00:00:00Z`);
+
+  const indices = new Map(
+    hourly.time.map((t, i) => [t.slice(0, 13), i])
+  );
+
+  for (let hour = 0; hour < 24; hour++) {
+    // Open-Meteo timestamps precipitation at the end of each hour.
+    const end = new Date(
+      midnight + (hour + 1) * 3_600_000
+    ).toISOString().slice(0, 13);
+
+    const i = indices.get(end);
+
+    const mm = i === undefined
+      ? null
+      : amount(hourly.precipitation[i]);
+
+    if (i !== undefined) {
+      hours.push({
+        hour,
+        precip: hourly.precipitation_probability[i] ?? null,
+        precipAmount: mm,
+      });
+    }
+
+    // Skip completed hours and dates other than today.
+    if (remaining === null || hour < currentHour) continue;
+
+    if (mm === null) {
+      remaining = null;
+    } else if (hour === currentHour && minute > 0) {
+      // Estimate the amount left in the current hour.
+      remaining += mm * (60 - minute) / 60;
+      prorated = mm > 0;
+    } else {
+      remaining += mm;
+    }
+  }
+
+  return {
+    hours,
+    dailyTotal,
+    remaining,
+    isToday,
+    prorated: prorated && remaining !== null,
+  };
+}, [daily, hourly, selectedDay, localNow]);
+
+const formatAmount = (mm: number | null) =>
+  mm === null
+    ? <span aria-label="Unavailable">—</span>
+    : formatPrecipitation(mm, settings.precipitationUnit);
 
   const actualHigh = daily.temperature_2m_max[selectedDay];
   const actualLow = daily.temperature_2m_min[selectedDay];
@@ -130,15 +201,46 @@ export function DailyDetailContent({
 
   const precipChance = daily.precipitation_probability_max[selectedDay];
 
-  const formatTooltipTime = (rawHour: number) => {
-    const d = new Date(selectedDate);
-    d.setHours(rawHour, 0, 0, 0);
-    return formatTime(d, settings.timeFormat);
-  };
+  const formatTooltipTime = (hour: number) =>
+    formatTime(new Date(2000, 0, 1, hour), settings.timeFormat);
+
+  const hourStep =
+  chartWidth >= 1500 ? 1 :
+  chartWidth >= 780 ? 2 :
+  chartWidth >= 540 ? 3 :
+  chartWidth >= 400 ? 4 :
+  chartWidth >= 250 ? 6 : 12;
+
+// Maintain 24 evenly positioned hourly slots.
+const chartRows = Array.from({ length: 24 }, (_, hour) => ({
+  ...dayHours.find(p => p.hour === hour),
+  ...precipitation.hours.find(p => p.hour === hour),
+  hour,
+}));
+
+// Align temperature points with precipitation bar centres.
+const side = 24;
+const halfSlot = Math.max(0, chartWidth - 2 * side) / 48;
+const tempSide = side + halfSlot;
+
+const timeAxis = (
+  <XAxis
+    dataKey="hour"
+    type="category"
+    interval={hourStep - 1}
+    tickFormatter={formatTooltipTime}
+    tickLine={false}
+    axisLine={false}
+    tick={{
+      fontSize: 11,
+      fill: 'hsl(var(--muted-foreground))',
+    }}
+  />
+);
 
   const CustomPrecipTooltip = ({ active, payload }: any) => {
     if (active && payload && payload.length) {
-      const data = payload[0].payload as DayPoint;
+      const data = payload[0].payload as PrecipitationHour;
       return (
         <div style={{
           background: 'hsl(var(--background))',
@@ -146,12 +248,22 @@ export function DailyDetailContent({
           borderRadius: '0.75rem',
           padding: '12px 14px',
         }} className="shadow-sm flex flex-col gap-1">
-          <p className="text-foreground text-[15px] mb-1">{formatTooltipTime(data.hour)}</p>
-          <p style={{ color: 'hsl(var(--primary))' }} className="font-medium text-sm">
-            {`Chance : ${data.precip}%`}
+          <p className="text-foreground text-[15px] mb-1">
+            {formatTooltipTime(data.hour)}–{formatTooltipTime(data.hour + 1)}
           </p>
-          <p style={{ color: 'hsl(210, 100%, 50%)' }} className="font-medium text-sm">
-            {`Amount : ${formatPrecipitation(data.precipAmount, settings.precipitationUnit)}`}
+
+          <p
+            style={{ color: 'hsl(var(--primary))' }}
+            className="font-medium text-sm"
+          >
+            Chance {data.precip == null ? '—' : `${data.precip}%`}
+          </p>
+
+          <p
+            style={{ color: 'hsl(210, 100%, 50%)' }}
+            className="font-medium text-sm"
+          >
+            Amount {formatAmount(data.precipAmount)}
           </p>
         </div>
       );
@@ -231,8 +343,20 @@ export function DailyDetailContent({
       </p>
 
       <div className="glass-panel p-4 h-48">
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={dayHours} margin={{ top: 20, right: 10, left: -20, bottom: 0 }}>
+          <ResponsiveContainer
+            width="100%"
+            height="100%"
+            onResize={width => setChartWidth(Math.round(width))}
+          >
+            <AreaChart
+              data={chartRows}
+              margin={{
+                top: 20,
+                right: tempSide,
+                left: tempSide,
+                bottom: 0,
+              }}
+            >
             <defs>
               <linearGradient id="dailyActualFill" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity={0.4} />
@@ -243,13 +367,7 @@ export function DailyDetailContent({
                 <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity={0} />
               </linearGradient>
             </defs>
-            <XAxis
-              dataKey="hourLabel"
-              tickLine={false}
-              axisLine={false}
-              interval={5}
-              tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }}
-            />
+            {timeAxis}
             <YAxis 
               hide 
               domain={[
@@ -301,7 +419,7 @@ export function DailyDetailContent({
 
             {highPoint && (
               <ReferenceDot
-                x={highPoint.hourLabel}
+                x={highPoint.hour}
                 y={highPoint[activeKey]}
                 r={4}
                 fill="hsl(var(--primary))"
@@ -312,7 +430,7 @@ export function DailyDetailContent({
             )}
             {lowPoint && (
               <ReferenceDot
-                x={lowPoint.hourLabel}
+                x={lowPoint.hour}
                 y={lowPoint[activeKey]}
                 r={4}
                 fill="hsl(var(--muted-foreground))"
@@ -334,39 +452,84 @@ export function DailyDetailContent({
         </p>
       )}
 
-      <div>
-        <div className="flex justify-between items-center mb-1">
-          <div className="text-lg font-semibold">Precipitation</div>
-          {dailyTotal > 0 && (
-            <div className="text-sm font-semibold" style={{ color: 'hsl(210, 100%, 50%)' }}>
-              Total: {formatPrecipitation(dailyTotal, settings.precipitationUnit)}
+        <div>
+          <div className="flex flex-wrap justify-between items-baseline gap-1 mb-3">
+            <div className="text-lg font-semibold">
+              Precipitation
             </div>
+
+            {precipChance != null && (
+              <span className="flex items-center gap-1.5 text-sm text-foreground/70">
+                <span className="h-2 w-2 rounded-full bg-primary/70" />
+                {Math.round(precipChance)}% chance
+              </span>
+            )}
+          </div>
+
+          <dl className="grid grid-cols-2 gap-3 text-sm mb-3">
+            <div>
+              <dt className="text-foreground/70">
+                Daily total
+              </dt>
+              <dd className="text-lg font-semibold tabular-nums">
+                {formatAmount(precipitation.dailyTotal)}
+              </dd>
+            </div>
+
+            {precipitation.isToday && (
+              <div>
+                <dt className="text-foreground/70">
+                  Estimated remaining
+                </dt>
+                <dd className="text-lg font-semibold tabular-nums">
+                  {formatAmount(precipitation.remaining)}
+                </dd>
+              </div>
+            )}
+          </dl>
+
+          <div className="glass-panel p-4 h-32">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={chartRows}
+                margin={{
+                  top: 0,
+                  right: side,
+                  left: side,
+                  bottom: 0,
+                }}
+              >
+                {timeAxis}
+
+                <YAxis hide domain={[0, 100]} />
+
+                <Tooltip
+                  content={<CustomPrecipTooltip />}
+                  cursor={{ fill: 'hsl(var(--foreground) / 0.05)' }}
+                />
+
+                <Bar
+                  dataKey="precip"
+                  fill="hsl(var(--primary) / 0.67)"
+                  radius={[3, 3, 0, 0]}
+                />
+
+                <Bar
+                  dataKey="precipAmount"
+                  fill="hsl(210, 100%, 50%)"
+                  radius={[2, 2, 0, 0]}
+                  barSize={6}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          {precipitation.prorated && (
+            <p className="text-xs text-foreground/60 mt-2">
+              The estimate assumes steady precipitation this hour.
+            </p>
           )}
         </div>
-        <div className="text-sm text-foreground/60 mb-3">
-          {selectedDate.toLocaleDateString('en-US', { weekday: 'long' })}&apos;s chance: {Math.round(precipChance)}%
-        </div>
-        <div className="glass-panel p-4 h-32">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={dayHours} margin={{ top: 0, right: 10, left: -20, bottom: 0 }}>
-              <XAxis
-                dataKey="hourLabel"
-                tickLine={false}
-                axisLine={false}
-                interval={5}
-                tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }}
-              />
-              <YAxis hide domain={[0, 100]} />
-              <Tooltip 
-                content={<CustomPrecipTooltip />} 
-                cursor={{ fill: 'hsl(var(--foreground) / 0.05)' }} 
-              />
-              <Bar dataKey="precip" fill="hsl(var(--primary) / 0.67)" radius={[3, 3, 0, 0]} />
-              <Bar dataKey="precipAmount" fill="hsl(210, 100%, 50%)" radius={[2, 2, 0, 0]} barSize={6} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </div>
     </div>
   );
 }

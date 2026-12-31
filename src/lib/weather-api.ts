@@ -58,6 +58,7 @@ export interface DailyForecast {
   temperature_2m_max: number[]; // Celsius
   temperature_2m_min: number[]; // Celsius
   precipitation_probability_max: number[]; // %
+  precipitation_sum?: (number | null)[]; // mm per local calendar day
   weather_code: number[];
   wind_speed_10m_max: number[]; // km/h
   sunrise: string[]; // ISO, local to the location's timezone
@@ -232,6 +233,48 @@ function shiftIsoString(isoStr: string, hoursToAdd: number): string {
   return `${y}-${m}-${dayStr}T${h}:${min}${sec}`;
 }
 
+function isSolarEvent(
+  daily: DailyForecast,
+  time: string,
+  i: number
+) {
+  const seconds = daily.daylight_duration[i];
+
+  return (
+    seconds >= 60 &&
+    seconds <= 86_340 &&
+    typeof time === 'string' &&
+    time.startsWith(daily.time[i] + 'T') &&
+    time.slice(11, 16) !== '00:00' &&
+    Number.isFinite(Date.parse(time))
+  );
+}
+
+export function nextSolarEvent(
+  daily: DailyForecast,
+  times: string[],
+  localNow: string
+) {
+  const today = localNow.slice(0, 10);
+
+  const date = daily.time.find((day, i) =>
+    day > today && isSolarEvent(daily, times[i], i)
+  );
+
+  const days = date
+    ? (Date.parse(date) - Date.parse(today)) / 86_400_000
+    : Infinity;
+
+  const label =
+    days > 7
+      ? '>7 days'
+      : days === 1
+        ? '1 day'
+        : `${days} days`;
+
+  return { date, label };
+}
+
 /**
  * Adjusts timestamps for Canadian permanent-DST zones during winter months
  * ONLY if the upstream API payload is still using legacy fall-back offsets.
@@ -272,11 +315,19 @@ function applyCanadaPermanentOffset(data: ForecastResponse, latitude: number, lo
   }
 
   if (data.daily) {
+    const adjustSolarTime = (time: string, i: number) =>
+      isSolarEvent(data.daily, time, i)
+        ? adjustTime(time)
+        : time;
+
     if (data.daily.sunrise) {
-      data.daily.sunrise = data.daily.sunrise.map(adjustTime);
+      data.daily.sunrise =
+        data.daily.sunrise.map(adjustSolarTime);
     }
+
     if (data.daily.sunset) {
-      data.daily.sunset = data.daily.sunset.map(adjustTime);
+      data.daily.sunset =
+        data.daily.sunset.map(adjustSolarTime);
     }
   }
 
@@ -316,6 +367,7 @@ export async function getForecast(
     'daily',
     [
       'temperature_2m_max', 'temperature_2m_min', 'precipitation_probability_max',
+      'precipitation_sum',
       'weather_code', 'wind_speed_10m_max', 'sunrise', 'sunset',
       'daylight_duration', 
       'uv_index_max',
@@ -326,7 +378,7 @@ export async function getForecast(
   url.searchParams.set('precipitation_unit', 'mm');
   url.searchParams.set('temperature_unit', 'celsius');
   url.searchParams.set('forecast_days', '10');
-  url.searchParams.set('past_hours', '6');
+  url.searchParams.set('past_hours', '24');
   
   // 2. Fetch fresh data with timeout and cancellation
   const response = await fetchJsonWithTimeout<ForecastResponse>(

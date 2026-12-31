@@ -66,7 +66,11 @@ export function useWeather(lat: number | undefined, lon: number | undefined, isA
     initialData: cached?.data,
     initialDataUpdatedAt: cached?.timestamp,
     refetchInterval: 15 * 60 * 1000, // Background poll every 15 minutes
-    staleTime: 10 * 60 * 1000,      // Consider data fresh for 10 minutes (prevents spamming)
+    // Refresh older forecasts that lack daily precipitation totals.
+    staleTime: (query) =>
+      query.state.data?.daily?.precipitation_sum
+        ? 10 * 60 * 1000
+        : 0,
     gcTime: 24 * 60 * 60 * 1000,
     refetchOnMount: true, // Refresh on mount only when cached data is stale
     refetchOnWindowFocus: false,    // Prevents refetching when switching back to tab

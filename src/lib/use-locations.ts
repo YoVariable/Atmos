@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import type { GeocodeResult } from './weather-api';
 import { reverseGeocode } from './weather-api';
 import { Geolocation } from '@capacitor/geolocation';
+import { toast } from '@/hooks/use-toast';
 
 export interface SavedLocation extends GeocodeResult {
   /** True for the single auto-tracked "current location" entry. */
@@ -63,6 +64,31 @@ export function useLocations() {
   return context;
 }
 
+function saveLocationValue(key: string, value: string) {
+  for (;;) {
+    try {
+      localStorage.setItem(key, value);
+      return;
+    } catch (err) {
+      if (
+        !(err instanceof DOMException) ||
+        err.name !== 'QuotaExceededError'
+      ) {
+        throw err;
+      }
+
+      const cache = Object.keys(localStorage).find(k =>
+        k.startsWith('atmos_weather_') ||
+        k.startsWith('atmos_aqi_')
+      );
+
+      if (!cache) throw err;
+
+      localStorage.removeItem(cache);
+    }
+  }
+}
+
 export function useLocationsValue() {
   const [locations, setLocations] = useState<SavedLocation[]>([]);
   const [activeLocationId, setActiveLocationId] = useState<number | null>(null);
@@ -70,30 +96,71 @@ export function useLocationsValue() {
   const [isLocatingCurrent, setIsLocatingCurrent] = useState(false);
   const hasAttemptedGeolocation = useRef(false);
 
+  const canSave = useRef(false);
+  const warned = useRef(false);
+
   useEffect(() => {
-    const saved = localStorage.getItem('weather_locations');
-    const active = localStorage.getItem('weather_active_location');
-    let restored: SavedLocation[] = [];
-    if (saved) {
-      try {
-        restored = JSON.parse(saved);
-      } catch (e) {}
+    try {
+      const list: SavedLocation[] = JSON.parse(
+        localStorage.getItem('weather_locations') ?? '[]'
+      );
+
+      if (
+        !Array.isArray(list) ||
+        !list.every(l => Number.isFinite(l?.id))
+      ) {
+        throw new Error('Invalid location list');
+      }
+
+      const id = Number(
+        localStorage.getItem('weather_active_location') ?? NaN
+      );
+
+      setLocations(list);
+
+      setActiveLocationId(
+        list.find(l => l.id === id)?.id ??
+        list[0]?.id ??
+        null
+      );
+
+      canSave.current = true;
+    } catch {
+      toast({
+        title: 'Could not load saved locations. Changes are temporary.'
+      });
+    } finally {
+      setIsLoaded(true);
     }
-    setLocations(restored);
-    if (active) {
-      setActiveLocationId(Number(active));
-    }
-    setIsLoaded(true);
   }, []);
 
   useEffect(() => {
-    if (isLoaded) {
-      localStorage.setItem('weather_locations', JSON.stringify(locations));
-      if (activeLocationId !== null) {
-        localStorage.setItem('weather_active_location', activeLocationId.toString());
-      } else {
+    if (!isLoaded || !canSave.current) return;
+
+    try {
+      saveLocationValue(
+        'weather_locations',
+        JSON.stringify(locations)
+      );
+
+      if (activeLocationId === null) {
         localStorage.removeItem('weather_active_location');
+      } else {
+        saveLocationValue(
+          'weather_active_location',
+          String(activeLocationId)
+        );
       }
+
+      warned.current = false;
+    } catch {
+      if (!warned.current) {
+        toast({
+          title: 'Location changes may not persist after closing Atmos.'
+        });
+      }
+
+      warned.current = true;
     }
   }, [locations, activeLocationId, isLoaded]);
 

@@ -28,7 +28,9 @@ export default function Home() {
       isProgrammaticScroll.current = true;
       el.scrollTo({
         left: index * el.clientWidth,
-        behavior: 'smooth'
+        behavior: Math.abs(index - activeIndex) > 1
+        ? 'instant'
+        : 'smooth'
       });
       setActiveIndex(index);
       setTimeout(() => {
@@ -126,9 +128,17 @@ export default function Home() {
             className="flex-1 overflow-x-auto overflow-y-hidden snap-x snap-mandatory flex scrollbar-hide"
             style={{ scrollBehavior: 'smooth' }}
           >
-            {locations.map((loc) => (
-              <div key={loc.id} className="w-screen h-full shrink-0 snap-center overflow-y-auto scrollbar-hide">
-                <WeatherDisplay location={loc} isActive={loc.id === activeLocationId} />
+            {locations.map((loc, i) => (
+              <div
+                key={loc.id}
+                className="w-screen h-full shrink-0 snap-center overflow-y-auto scrollbar-hide"
+              >
+                {Math.abs(i - activeIndex) <= 1 && (
+                  <WeatherDisplay
+                    location={loc}
+                    isActive={loc.id === activeLocationId}
+                  />
+                )}
               </div>
             ))}
           </main>
@@ -167,20 +177,7 @@ export default function Home() {
                     <div 
                       key={loc.id}
                       data-active={isActive}
-                      onClick={() => {
-                        setActiveIndex(i);
-                        setActiveLocationId(loc.id);
-                        if (scrollRef.current) {
-                          isProgrammaticScroll.current = true;
-                          scrollRef.current.scrollTo({
-                            left: i * scrollRef.current.clientWidth,
-                            behavior: 'smooth'
-                          });
-                          setTimeout(() => {
-                            isProgrammaticScroll.current = false;
-                          }, 300);
-                        }
-                      }}
+                      onClick={() => setActiveLocationId(loc.id)}
                       className="flex items-center justify-center shrink-0 p-0.5 sm:p-1 transition-all duration-300 cursor-pointer"
                     >
                       {loc.isCurrent ? (
